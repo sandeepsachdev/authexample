@@ -7,23 +7,32 @@
     <section sec:authorize="!isAuthenticated()" class="card">
         <h1>Welcome 👋</h1>
         <p>This demo shows a Spring Boot web app delegating sign-in to <strong>Auth0</strong>
-            using OpenID Connect via Spring Security.</p>
+            using <strong th:text="${authProtocol}">OpenID Connect</strong> via Spring Security.</p>
         <p>You are currently <strong>not signed in</strong>. The
             <a th:href="@{/profile}">Profile</a> page is protected — try opening it and you'll be
             sent to Auth0 to log in.</p>
-        <a class="button big" th:href="@{/oauth2/authorization/auth0}">Log in with Auth0</a>
+        <a class="button big" th:href="@{${loginUrl}}">Log in with Auth0</a>
     </section>
 
     <section sec:authorize="isAuthenticated()" class="card">
         <img th:if="${picture}" th:src="${picture}" class="avatar" alt="avatar">
         <h1>Hello, <span th:text="${name}">user</span>!</h1>
-        <p>You are signed in via Auth0. View your <a th:href="@{/profile}">profile</a> to see the
-            claims from your ID token.</p>
+        <p>You are signed in via Auth0 using <span th:text="${authProtocol}">OpenID Connect</span>.
+            View your <a th:href="@{/profile}">profile</a> to see what Auth0 sent about you.</p>
     </section>
 
     <section class="card muted">
         <h2>How it works</h2>
-        <ol>
+        <ol th:if="${authProtocol == 'SAML'}">
+            <li>You click <em>Log in</em> → Spring Security sends a SAML AuthnRequest to Auth0's Universal Login.</li>
+            <li>Auth0 authenticates you and posts a signed SAML assertion back to
+                <code>/login/saml2/sso/auth0</code>.</li>
+            <li>Spring Security checks the assertion's signature against Auth0's certificate and creates a session.</li>
+            <li>A Post-Login Action in Auth0 adds the user's roles as a SAML attribute; the app maps
+                them to Spring Security roles that guard <code>/members</code> and <code>/admin</code>.</li>
+            <li><em>Log out</em> clears the session and calls Auth0's <code>/v2/logout</code>.</li>
+        </ol>
+        <ol th:unless="${authProtocol == 'SAML'}">
             <li>You click <em>Log in</em> → Spring Security redirects to Auth0's Universal Login.</li>
             <li>Auth0 authenticates you and redirects back to
                 <code>/login/oauth2/code/auth0</code> with an authorization code.</li>

@@ -28,7 +28,7 @@
     </section>
 
     <section class="card">
-        <h2>ID token claims</h2>
+        <h2 th:text="${authProtocol == 'SAML'} ? 'SAML assertion attributes' : 'ID token claims'">ID token claims</h2>
         <table>
             <tr th:each="claim : ${claims}">
                 <th th:text="${claim.key}">claim</th>

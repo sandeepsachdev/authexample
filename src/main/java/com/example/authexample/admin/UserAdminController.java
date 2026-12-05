@@ -17,8 +17,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.security.web.savedrequest.HttpSessionRequestCache;
 import org.springframework.security.web.savedrequest.RequestCache;
 import org.springframework.stereotype.Controller;
@@ -39,7 +37,8 @@ import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import com.example.authexample.config.StepUpAuthorizationRequestResolver;
+import com.example.authexample.auth.AppUser;
+import com.example.authexample.auth.LoginUrls;
 
 /**
  * Lets admins see every user in the Auth0 tenant and change their roles ("groups").
@@ -64,12 +63,15 @@ public class UserAdminController {
     private final String stepUpClaim;
     private final Clock clock = Clock.systemUTC();
     private final RequestCache requestCache = new HttpSessionRequestCache();
+    private final LoginUrls loginUrls;
 
     public UserAdminController(Auth0ManagementClient auth0,
             @Value("${app.auth0.management.connection}") String connection,
             @Value("${app.auth0.step-up-max-age}") Duration stepUpMaxAge,
             @Value("${app.auth0.step-up-claim}") String stepUpClaim,
-            ObjectMapper json) {
+            ObjectMapper json,
+            LoginUrls loginUrls) {
+        this.loginUrls = loginUrls;
         this.auth0 = auth0;
         this.connection = connection;
         this.stepUpMaxAge = stepUpMaxAge;
@@ -184,7 +186,7 @@ public class UserAdminController {
     @PostMapping("/{userId}/roles")
     public String updateRoles(@PathVariable String userId,
             @RequestParam(name = "roleIds", required = false) List<String> selected,
-            @AuthenticationPrincipal OidcUser currentUser,
+            AppUser currentUser,
             HttpSession session,
             RedirectAttributes redirect) {
         Set<String> wanted = selected == null ? Set.of() : new HashSet<>(selected);
@@ -208,7 +210,7 @@ public class UserAdminController {
      */
     @GetMapping("/{userId}/roles/verify")
     public String verifyRoleChange(@PathVariable String userId,
-            @AuthenticationPrincipal OidcUser currentUser,
+            AppUser currentUser,
             HttpServletRequest request, HttpServletResponse response,
             HttpSession session, Model model) {
         PendingRoleChange pending = pendingFor(userId, session);
@@ -225,11 +227,10 @@ public class UserAdminController {
             }
             session.setAttribute(STEP_UP_ATTEMPTED, userId);
             requestCache.saveRequest(request, response);
-            return "redirect:/oauth2/authorization/auth0?" + StepUpAuthorizationRequestResolver.STEP_UP_PARAMETER
-                + (sessionAlreadyDidMfa(currentUser) ? "=" + StepUpAuthorizationRequestResolver.FRESH_LOGIN : "");
+            return "redirect:" + loginUrls.stepUp(sessionAlreadyDidMfa(currentUser));
         }
         session.removeAttribute(STEP_UP_ATTEMPTED);
-        model.addAttribute("verifiedAt", currentUser.getIssuedAt());
+        model.addAttribute("verifiedAt", currentUser.issuedAt());
         model.addAttribute("user", auth0.getUser(userId));
         model.addAttribute("change", RoleChange.of(auth0.listRoles(), auth0.getUserRoles(userId), pending.wantedRoleIds()));
         return "admin/roles-confirm";
@@ -238,7 +239,7 @@ public class UserAdminController {
     /** Applies the parked change once the admin confirms, re-checking MFA in case it went stale. */
     @PostMapping("/{userId}/roles/apply")
     public String applyPendingRoleChange(@PathVariable String userId,
-            @AuthenticationPrincipal OidcUser currentUser,
+            AppUser currentUser,
             HttpSession session, RedirectAttributes redirect) {
         PendingRoleChange pending = pendingFor(userId, session);
         if (pending == null) {
@@ -271,17 +272,16 @@ public class UserAdminController {
      * Auth0 then won't ask for a code again on a step-up that reuses the session, so the
      * step-up must be a completely new login instead.
      */
-    private static boolean sessionAlreadyDidMfa(OidcUser user) {
-        List<String> methods = user.getAuthenticationMethods();
-        return methods != null && methods.contains("mfa");
+    private static boolean sessionAlreadyDidMfa(AppUser user) {
+        return user.authenticationMethods().contains("mfa");
     }
 
-    private boolean steppedUp(OidcUser user) {
+    private boolean steppedUp(AppUser user) {
         boolean verified = RecentMfa.verified(user, stepUpClaim, stepUpMaxAge, clock);
         // Visible in Railway's deploy logs: shows exactly what Auth0 sent back.
-        log.info("Step-up check for {}: {}={}, amr={}, iat={}, auth_time={} -> {}",
-            user.getSubject(), stepUpClaim, user.getClaims().get(stepUpClaim), user.getAuthenticationMethods(),
-            user.getIssuedAt(), user.getAuthenticatedAt(), verified ? "verified" : "step-up needed");
+        log.info("Step-up check for {}: {}={}, amr={}, issued={} -> {}",
+            user.subject(), stepUpClaim, user.attributes().get(stepUpClaim), user.authenticationMethods(),
+            user.issuedAt(), verified ? "verified" : "step-up needed");
         return verified;
     }
 
@@ -295,8 +295,8 @@ public class UserAdminController {
     }
 
     /** Stops admins from removing their own admin role and locking themselves out. */
-    private static boolean selfLockout(String userId, OidcUser currentUser, RoleChange change) {
-        return userId.equals(currentUser.getSubject())
+    private static boolean selfLockout(String userId, AppUser currentUser, RoleChange change) {
+        return userId.equals(currentUser.subject())
             && change.toRemove().stream().anyMatch(r -> r.name().equalsIgnoreCase(ADMIN_ROLE));
     }
 

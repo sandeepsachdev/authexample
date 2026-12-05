@@ -8,6 +8,8 @@ import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequest
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestResolver;
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
 
+import com.example.authexample.auth.LoginUrls;
+
 /**
  * Builds the redirect to Auth0's login page. For a "step-up" login it also sends
  * {@code acr_values=...multi-factor} to ask for MFA. The Auth0 Action in
@@ -22,9 +24,6 @@ import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequ
  * </ul>
  */
 public class StepUpAuthorizationRequestResolver implements OAuth2AuthorizationRequestResolver {
-
-    public static final String STEP_UP_PARAMETER = "mfa";
-    public static final String FRESH_LOGIN = "login";
     public static final String MFA_ACR = "http://schemas.openid.net/pape/policies/2007/06/multi-factor";
 
     private final DefaultOAuth2AuthorizationRequestResolver defaults;
@@ -46,10 +45,10 @@ public class StepUpAuthorizationRequestResolver implements OAuth2AuthorizationRe
 
     private static OAuth2AuthorizationRequest stepUpIfRequested(HttpServletRequest request,
             OAuth2AuthorizationRequest authorizationRequest) {
-        if (authorizationRequest == null || request.getParameter(STEP_UP_PARAMETER) == null) {
+        if (authorizationRequest == null || !LoginUrls.isStepUp(request)) {
             return authorizationRequest;
         }
-        boolean freshLogin = FRESH_LOGIN.equals(request.getParameter(STEP_UP_PARAMETER));
+        boolean freshLogin = LoginUrls.isFreshLogin(request);
         return OAuth2AuthorizationRequest.from(authorizationRequest)
             .additionalParameters(params -> {
                 params.put("acr_values", MFA_ACR);

@@ -1,0 +1,31 @@
+# Log in with SAML 2.0. Active when AUTH_PROTOCOL=saml.
+# Auth0 is the identity provider via the application's "SAML2 Web App" add-on.
+spring:
+  security:
+    saml2:
+      relyingparty:
+        registration:
+          auth0:
+            # This app's SAML identity. Set the add-on's "audience" to this URL (it also
+            # serves this app's SAML metadata).
+            entity-id: "{baseUrl}/saml2/service-provider-metadata/{registrationId}"
+            # Where Auth0 posts the SAML response. Set the add-on's "Application Callback URL" to this.
+            assertion-consumer-service:
+              location: "{baseUrl}/login/saml2/sso/{registrationId}"
+            assertingparty:
+              # Auth0's SAML metadata: its login URL and the certificate that signs assertions.
+              metadata-uri: https://${AUTH0_DOMAIN}/samlp/metadata/${AUTH0_CLIENT_ID}
+              singlesignon:
+                # This app has no SAML signing key, and Auth0 accepts unsigned AuthnRequests
+                # unless the add-on is configured to require them.
+                sign-request: false
+
+server:
+  servlet:
+    session:
+      cookie:
+        # Auth0 sends the SAML response as a cross-site POST. Browsers only include the
+        # session cookie with that if it is SameSite=None (which requires Secure). Without it,
+        # the app forgets where the user was going and any change waiting for step-up MFA.
+        same-site: none
+        secure: true

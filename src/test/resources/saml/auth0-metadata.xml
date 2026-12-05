@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!-- Shaped like Auth0's SAML2 Web App add-on metadata (https://DOMAIN/samlp/metadata/CLIENT_ID), with the test IdP certificate. -->
+<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="urn:example.auth0.com">
+  <IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+    <KeyDescriptor use="signing">
+      <KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#">
+        <X509Data><X509Certificate>MIIDITCCAgmgAwIBAgIULzzY34LueVdevwsTLSM+vp51utQwDQYJKoZIhvcNAQELBQAwHzEdMBsGA1UEAwwUYXV0aGV4YW1wbGUtdGVzdC1pZHAwIBcNMjYxMjA1MDg0MjI4WhgPMjEyNjExMTEwODQyMjhaMB8xHTAbBgNVBAMMFGF1dGhleGFtcGxlLXRlc3QtaWRwMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsa1svs/ZgyBJx/2YUtIGh4lo1DfTJJhFBfYe1QcbjdAg++pQZ6/D6yGqqzexLxWRqL3ppYBLaGZd0z9zPUqfhk+irA04zkyibM/UMZ0r00fjs+6PxGJrKi+67ckMa4AzwX0FnyggbDnpuOVs7tzSxPlqIg/8/qrawpkd1gc2t7KZl+maZHIJgbzdT+EyLz5igkBXpncbL8Ah8Z/5MGRo6z4yecLKS4Itj3TICy0XP2Bc+O/Wdl6vJskjbOpYQXfdpsx9CrJBN1TAVP26VhgAPxbDLPhaFtJwhYiVCu/6aymFoG25QdLZoAG+mkhH4Khs4KKTeQv3fypNdTcBkRdpgQIDAQABo1MwUTAdBgNVHQ4EFgQUmvKlBiKDqTuW+M7U5RuqdPMtS7wwHwYDVR0jBBgwFoAUmvKlBiKDqTuW+M7U5RuqdPMtS7wwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAasgJy4TDlX0FFoEZy1y8YQP8Ud+UgXMb4uJ/tWeLESzFFsg0XPUQchsuCTSAl9fluG+i75B7HAk4uOXaBm1CWIx0rtWk1PBp5XFMs2kiqJd6UbQxhIbKs6LIJSqILHTCxmMl41gsDhjFHynXXZKis8/i5qro26vgzQ6N42uddv0Q3tynluflqdDmzr1hFMVDomLEbKNwYg+1ndLnOyafdfh2422xg50lt6F2KAMmBeoO+z6t7D+LQACWj/CFkWyuUiBbsk7Vv1FDAqHTIWXZHNjOQdpi2hNOy2pGhipG0Kc9YWowP9nOD1RIPZxORJ4PZn0NZrM7HPOFdeyecyCMuw==</X509Certificate></X509Data>
+      </KeyInfo>
+    </KeyDescriptor>
+    <SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://example.auth0.com/samlp/test-client/logout"/>
+    <NameIDFormat>urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified</NameIDFormat>
+    <SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://example.auth0.com/samlp/test-client"/>
+    <SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://example.auth0.com/samlp/test-client"/>
+  </IDPSSODescriptor>
+</EntityDescriptor>

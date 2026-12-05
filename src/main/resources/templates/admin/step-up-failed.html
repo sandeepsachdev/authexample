@@ -18,7 +18,7 @@
                 (default <code>https://authexample.demo/step_up_mfa</code>).</li>
         </ol>
         <p>You can see what Auth0 sent on your <a th:href="@{/profile}">profile</a> page under
-            <em>ID token claims</em>.</p>
+            <em>ID token claims</em> (or <em>SAML assertion attributes</em>).</p>
         <div class="button-row">
             <a class="button" th:href="@{/admin/users/{id}/roles/verify(id=${userId})}">Try again</a>
             <form th:action="@{/admin/users/{id}/roles/cancel(id=${userId})}" method="post">

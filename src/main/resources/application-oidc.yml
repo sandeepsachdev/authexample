@@ -1,0 +1,14 @@
+# Log in with OpenID Connect (OAuth 2.0). Active when AUTH_PROTOCOL=oidc (the default).
+spring:
+  security:
+    oauth2:
+      client:
+        registration:
+          auth0:
+            client-id: ${AUTH0_CLIENT_ID}
+            client-secret: ${AUTH0_CLIENT_SECRET}
+            scope: openid, profile, email
+        provider:
+          auth0:
+            # The trailing slash matters: it must match the "iss" claim in Auth0 tokens.
+            issuer-uri: https://${AUTH0_DOMAIN}/

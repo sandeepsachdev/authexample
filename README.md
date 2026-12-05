@@ -1,13 +1,21 @@
 # authexample — Spring Boot + Auth0 on Railway
 
 A minimal Spring Boot 3 web app that shows how to add **Auth0** login to a Java web app
-with Spring Security's built-in OpenID Connect support, packaged to deploy on
-**[Railway](https://railway.com)** with one click.
+with Spring Security, packaged to deploy on **[Railway](https://railway.com)** with one click.
+
+Users can log in with either protocol, chosen with one setting:
+
+| `AUTH_PROTOCOL` | Login protocol | Setup |
+|-----------------|----------------|-------|
+| `oidc` (default) | OpenID Connect (OAuth 2.0) | Steps 1–6 below |
+| `saml` | SAML 2.0 | Steps 1–6, plus [step 7](#7-log-in-with-saml-instead-of-openid-connect) |
+
+Roles, user management and step-up MFA work the same with both.
 
 | Page | Access | What it shows |
 |------|--------|---------------|
 | `/` | public | Welcome page; greets you by name once signed in |
-| `/profile` | **requires login** | Your name, email, avatar, roles and all ID token claims |
+| `/profile` | **requires login** | Your name, email, avatar, roles and all ID token claims (or SAML attributes) |
 | `/members` | **`member` or `admin` role** | Members-only page |
 | `/admin` | **`admin` role** | Admin-only page |
 | `/admin/users` | **`admin` role** | Every user who can sign in, with their roles; edit a user's roles |
@@ -26,16 +34,22 @@ with Spring Security's built-in OpenID Connect support, packaged to deploy on
   Action, see [Access levels](#4-access-levels-roles)) into `ROLE_MEMBER` / `ROLE_ADMIN`.
   `SecurityConfig` guards `/members/**` and `/admin/**` with them, and a role
   hierarchy makes `ADMIN` imply `MEMBER`.
-- `HomeController` reads the signed-in user as an `OidcUser` and passes claims to
-  Thymeleaf templates.
+- Controllers read the signed-in user as an `AppUser`, which is built from either an
+  OIDC ID token or a SAML assertion, and pass its claims to Thymeleaf templates.
+- With `AUTH_PROTOCOL=saml`, `spring-security-saml2-service-provider` does the SAML login
+  instead, with Auth0 as the identity provider (see [step 7](#7-log-in-with-saml-instead-of-openid-connect)).
 - `server.forward-headers-strategy=framework` makes the app trust Railway's
   `X-Forwarded-*` headers, so the redirect URIs it sends to Auth0 use `https://`.
 
 ```
 src/main/java/com/example/authexample/
 ├── AuthExampleApplication.java
-├── config/SecurityConfig.java   # route protection, login, Auth0 logout, role hierarchy
-├── config/Auth0RolesMapper.java # Auth0 roles claim -> Spring Security roles
+├── auth/AppUser.java            # the signed-in user, from OIDC or SAML
+├── auth/LoginUrls.java          # login / step-up URLs for the active protocol
+├── config/SecurityConfig.java   # route protection, OIDC or SAML login, Auth0 logout, role hierarchy
+├── config/Auth0RolesMapper.java # OIDC: Auth0 roles claim -> Spring Security roles
+├── config/Auth0SamlResponseConverter.java        # SAML: roles attribute -> Spring roles
+├── config/SamlStepUpAuthenticationRequestResolver.java # SAML: step-up MFA requests
 ├── web/HomeController.java      # "/" and "/profile"
 ├── web/AccessController.java    # "/members", "/admin", "/access-denied"
 └── admin/
@@ -44,7 +58,9 @@ src/main/java/com/example/authexample/
 auth0/add-roles-to-tokens.js     # Post-Login Action to paste into Auth0
 auth0/require-mfa-for-step-up.js # Post-Login Action for step-up MFA
 src/main/resources/
-├── application.yml              # Auth0 + PORT config (from env vars)
+├── application.yml              # shared config (from env vars); picks the protocol
+├── application-oidc.yml         # OpenID Connect login settings
+├── application-saml.yml         # SAML login settings
 └── templates/                   # Thymeleaf pages
 ```
 
@@ -151,16 +167,9 @@ You can also do it from the role's side: **Roles → admin → Users → Add Use
 2. Name: `Add roles to tokens`, Trigger: **Login / Post Login**, Runtime: the
    recommended Node version → **Create**.
 3. Replace the code with the contents of
-   [`auth0/add-roles-to-tokens.js`](auth0/add-roles-to-tokens.js):
-
-   ```js
-   exports.onExecutePostLogin = async (event, api) => {
-     const namespace = 'https://authexample.demo';
-     const roles = (event.authorization && event.authorization.roles) || [];
-     api.idToken.setCustomClaim(`${namespace}/roles`, roles);
-     api.accessToken.setCustomClaim(`${namespace}/roles`, roles);
-   };
-   ```
+   [`auth0/add-roles-to-tokens.js`](auth0/add-roles-to-tokens.js). For OpenID Connect
+   logins it adds the roles as a claim in the ID token; for SAML logins it adds them as an
+   attribute in the SAML assertion.
 4. Click **Deploy**.
 5. **Actions → Triggers → post-login**. Drag **Add roles to tokens** from the
    *Custom* panel on the right into the flow between **Start** and **Complete**,
@@ -324,24 +333,11 @@ code with their authenticator app).
 
 1. **Actions → Library → Create Action → Build from scratch**.
 2. Name: `Require MFA for step-up`, Trigger: **Login / Post Login** → **Create**.
-3. Replace the code with [`auth0/require-mfa-for-step-up.js`](auth0/require-mfa-for-step-up.js):
-
-   ```js
-   exports.onExecutePostLogin = async (event, api) => {
-     const MFA_ACR = 'http://schemas.openid.net/pape/policies/2007/06/multi-factor';
-     const requested = (event.transaction && event.transaction.acr_values) || [];
-     if (!requested.includes(MFA_ACR)) {
-       return;
-     }
-     const enrolled = (event.user.enrolledFactors || []).map((factor) => ({ type: factor.type }));
-     if (enrolled.length > 0) {
-       api.authentication.challengeWithAny(enrolled);   // always ask, even if MFA was done earlier
-     } else {
-       api.multifactor.enable('any', { allowRememberBrowser: false });   // first-time enrolment
-     }
-     api.idToken.setCustomClaim('https://authexample.demo/step_up_mfa', true);
-   };
-   ```
+3. Replace the code with the contents of
+   [`auth0/require-mfa-for-step-up.js`](auth0/require-mfa-for-step-up.js). When the app
+   asks for step-up, it challenges the user with one of their MFA factors
+   (`api.authentication.challengeWithAny`, so it asks even if MFA was done earlier) and adds
+   `https://authexample.demo/step_up_mfa: true` to the ID token or SAML assertion.
 4. **Deploy**.
 5. **Actions → Triggers → post-login**: drag **Require MFA for step-up** into the flow
    (before or after **Add roles to tokens**, either works) and **Apply**.
@@ -360,6 +356,78 @@ To change the 5-minute window, set `AUTH0_STEP_UP_MAX_AGE` (e.g. `10m`, `30s`).
 Note: the **New user** form's role checkboxes don't ask for MFA. If you want that too,
 create users without roles and add roles from the user's page.
 
+## 7. Log in with SAML instead of OpenID Connect
+
+Set `AUTH_PROTOCOL=saml` and the app logs users in with **SAML 2.0** instead. Auth0 is
+the SAML identity provider (IdP) through the application's **SAML2 Web App** add-on; the
+app is the service provider (SP). The same Auth0 application, users, roles and Actions are
+used; only the login protocol changes.
+
+| | OpenID Connect | SAML |
+|---|---|---|
+| Login URL in the app | `/oauth2/authorization/auth0` | `/saml2/authenticate/auth0` |
+| Auth0 sends the app | an ID token (JWT), via a code exchange | a signed SAML assertion, posted by the browser |
+| Auth0 sends it to | `/login/oauth2/code/auth0` | `/login/saml2/sso/auth0` |
+| Roles arrive as | ID token claim | SAML attribute (same name) |
+| Step-up MFA request | `acr_values=...multi-factor`, `prompt=login` | `mfa=1` on Auth0's SAML URL, `ForceAuthn="true"` |
+| Client secret needed | yes | no |
+
+### 7a. Turn on the SAML2 Web App add-on
+
+1. **Applications → Applications →** your app **→ Addons** tab → **SAML2 Web App** → switch it on.
+2. On its **Settings** tab:
+   - **Application Callback URL**: `https://YOUR-APP.up.railway.app/login/saml2/sso/auth0`
+     (where Auth0 posts the SAML response).
+   - **Settings** box: replace the JSON with
+     ```json
+     {
+       "audience": "https://YOUR-APP.up.railway.app/saml2/service-provider-metadata/auth0"
+     }
+     ```
+     The audience must equal the app's SAML entity ID; that URL also serves the app's SAML
+     metadata, so you can open it to check.
+3. Click **Enable** (or **Save**).
+4. On the app's **Settings** tab, also add the callback URL from step 2 to **Allowed Callback URLs**.
+   **Allowed Logout URLs** stays as in step 1 (logout uses Auth0's `/v2/logout` in both modes).
+
+For local testing, use `http://localhost:8080/...` for both URLs instead (or add a second
+Auth0 application for local use, since the add-on takes one callback URL).
+
+The app downloads Auth0's SAML metadata (its login URL and the certificate that signs
+assertions) at startup from `https://AUTH0_DOMAIN/samlp/metadata/AUTH0_CLIENT_ID`, so there is
+nothing to copy by hand.
+
+### 7b. Update the Actions
+
+Paste the latest [`auth0/add-roles-to-tokens.js`](auth0/add-roles-to-tokens.js) and
+[`auth0/require-mfa-for-step-up.js`](auth0/require-mfa-for-step-up.js) into their Actions
+and **Deploy**. For SAML logins they use `api.samlResponse.setAttribute` instead of
+`api.idToken.setCustomClaim`, and also send `https://authexample.demo/amr` (how the user
+logged in, e.g. `pwd`, `mfa`), because SAML has no standard `amr`.
+
+### 7c. Switch the app to SAML
+
+Set `AUTH_PROTOCOL=saml` (Railway → **Variables**, or `export AUTH_PROTOCOL=saml` locally)
+and restart. `AUTH0_CLIENT_SECRET` isn't needed in SAML mode. Set `AUTH_PROTOCOL=oidc`
+(or remove it) to switch back; the add-on can stay on.
+
+The header and home page show which protocol is active, and **Profile** lists the SAML
+assertion attributes instead of ID token claims.
+
+Things to know:
+
+- **Session cookie:** in SAML mode the session cookie is `SameSite=None; Secure`, because
+  Auth0 posts the SAML response from its own site and browsers otherwise leave the cookie
+  out. That needs HTTPS, which Railway provides; browsers also allow it on `http://localhost`.
+- **User ID:** Auth0's default SAML NameID is the user ID (e.g. `auth0|123`), which the
+  admin pages rely on (e.g. to stop admins removing their own admin role). Don't change the
+  add-on's `nameIdentifierProbes`.
+- **Not tested against a real tenant yet:** the app's SAML handling is covered by tests
+  that use a stand-in IdP with real signed assertions, but two Auth0 behaviours are
+  assumptions until tried: that the step-up Action sees `mfa=1` in `event.request.query`,
+  and that Auth0 honours `ForceAuthn`. If adding a role in SAML mode shows *MFA check
+  didn't happen*, check the `Step-up check for` log line.
+
 ## Troubleshooting
 
 | Symptom | Fix |
@@ -377,5 +445,10 @@ create users without roles and add roles from the user's page.
 | *Insufficient scope ... create:users* / *create:user_tickets* | Add the two newer permissions from 5a to the M2M app. |
 | Adding a role shows *MFA check didn't happen* | The step-up Action isn't the latest version, isn't deployed, or isn't in the post-login flow; or no MFA factor is enabled (6a, 6b). |
 | Auth0 asks for the password during step-up | Their Auth0 session had expired; that's expected. |
+| App fails at startup: *AUTH_PROTOCOL must be 'oidc' or 'saml'* | Fix the `AUTH_PROTOCOL` value. |
+| SAML mode fails at startup loading metadata | The SAML2 Web App add-on isn't enabled, or `AUTH0_DOMAIN` / `AUTH0_CLIENT_ID` is wrong (the app loads `https://AUTH0_DOMAIN/samlp/metadata/AUTH0_CLIENT_ID`). |
+| SAML login: Auth0 error about the callback or audience | Check 7a: callback `.../login/saml2/sso/auth0`, audience `.../saml2/service-provider-metadata/auth0`, both with the app's real https URL. |
+| SAML login loops back to Auth0, or lands on an error page after login | The session cookie isn't coming back with Auth0's POST; the app must be on HTTPS (or `http://localhost`). |
+| SAML login works but Profile shows no roles | The roles Action isn't the latest version (7b). |
 | Roles changed but the user still has old access | They need to log out and back in. |
 | Roles claim is in the token but still *none* | The claim name must equal `AUTH0_ROLES_CLAIM` (default `https://authexample.demo/roles`). |

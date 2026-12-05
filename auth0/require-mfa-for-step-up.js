@@ -1,17 +1,23 @@
 /**
  * Auth0 Post-Login Action: require MFA when the app asks for it (step-up authentication).
  *
- * The app requests this by sending
- *   acr_values=http://schemas.openid.net/pape/policies/2007/06/multi-factor
- * (it does so before an admin adds a role to a user). Ordinary logins are unaffected.
+ * The app asks for it before an admin adds a role to a user. Ordinary logins are unaffected.
+ * - OpenID Connect logins: the app sends
+ *     acr_values=http://schemas.openid.net/pape/policies/2007/06/multi-factor
+ * - SAML logins (no acr_values): the app adds mfa=1 to Auth0's SAML login URL.
  *
  * Paste into Auth0 Dashboard → Actions → Library → Create Action (trigger: "Login / Post Login"),
  * Deploy it, then add it to the Login flow (Actions → Triggers → post-login).
  */
 exports.onExecutePostLogin = async (event, api) => {
   const MFA_ACR = 'http://schemas.openid.net/pape/policies/2007/06/multi-factor';
-  const requested = (event.transaction && event.transaction.acr_values) || [];
-  if (!requested.includes(MFA_ACR)) {
+  const STEP_UP_CLAIM = 'https://authexample.demo/step_up_mfa'; // must match AUTH0_STEP_UP_CLAIM in the app
+  const isSaml = Boolean(event.transaction && event.transaction.protocol === 'samlp');
+
+  const requested = isSaml
+    ? Boolean(event.request && event.request.query && event.request.query.mfa)
+    : ((event.transaction && event.transaction.acr_values) || []).includes(MFA_ACR);
+  if (!requested) {
     return;
   }
 
@@ -26,6 +32,10 @@ exports.onExecutePostLogin = async (event, api) => {
   }
 
   // Tells the app this login passed the step-up challenge. Auth0 only issues the
-  // token after the challenge succeeds. Must match AUTH0_STEP_UP_CLAIM in the app.
-  api.idToken.setCustomClaim('https://authexample.demo/step_up_mfa', true);
+  // token / assertion after the challenge succeeds.
+  if (isSaml) {
+    api.samlResponse.setAttribute(STEP_UP_CLAIM, true);
+  } else {
+    api.idToken.setCustomClaim(STEP_UP_CLAIM, true);
+  }
 };
