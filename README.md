@@ -276,8 +276,8 @@ Removing roles doesn't need it.
 What the admin sees:
 
 1. They tick a new role and click **Save roles**.
-2. If they haven't signed in within the last 5 minutes, the app sends them to Auth0's login
-   page, which asks for their credentials again even though they're still signed in. If the
+2. **Every time**, the app sends them to Auth0's login page, which asks for their
+   credentials again even though they're still signed in (even if they signed in a moment ago). If the
    tenant requires MFA on every login, Auth0 asks for that too, as for any login.
 3. Back in the app, a **Confirm role change** page lists exactly what will be added and
    removed. **Apply changes** saves it; **Cancel** discards it.
@@ -287,11 +287,14 @@ How it works:
 - The app sends Auth0 `prompt=login` (show the login page instead of reusing the session)
   and `max_age=0` (the session doesn't count as recent; Auth0 must include `auth_time`).
   See `StepUpAuthorizationRequestResolver`. No Auth0 Action or setting is needed.
-- The app only adds roles if the ID token's `auth_time` (when the admin actually entered
-  their credentials) is under 5 minutes ago (`RecentLogin`). It checks again when the
-  change is applied.
+- Before sending the admin to Auth0, the app records the `auth_time` (when they last
+  actually entered their credentials) of their current login (`StepUpAttempt`). When they
+  come back, it accepts the step-up only if `auth_time` is now later. There's no time
+  window, and the server's clock doesn't matter.
   - It doesn't use `iat`: a silent login that reuses the Auth0 session gets a new token
     but keeps the old `auth_time`.
+- A successful sign-in approves only the change that was waiting. Applying it uses that
+  approval up, so the next role change needs another sign-in.
 - If the admin comes back from Auth0 without a fresh sign-in, the app shows a page
   explaining what to check, instead of sending them round in a loop.
 - While the admin is away at Auth0, the requested change waits in their session.
@@ -300,12 +303,11 @@ How it works:
 
 As an admin, open a user, tick a role they don't have and click **Save roles**. You
 should be asked to sign in again, then see the confirmation page. Your **Profile** page
-lists the ID token claims; after a step-up `auth_time` should be a moment ago.
+lists the ID token claims; after a step-up `auth_time` should be a moment ago. Add another
+role and you'll be asked to sign in again.
 
 If you set up the earlier MFA step-up Action (*Require MFA for step-up*), remove it from
 **Actions → Triggers → post-login**; the app no longer asks for it.
-
-To change the 5-minute window, set `AUTH0_STEP_UP_MAX_AGE` (e.g. `10m`, `30s`).
 
 Note: the **New user** form's role checkboxes don't ask the admin to sign in again. If you
 want that too, create users without roles and add roles from the user's page.
@@ -325,6 +327,6 @@ want that too, create users without roles and add roles from the user's page.
 | *The user already exists.* when creating a user | That email already has an account; find it in the user list. |
 | *PasswordStrengthError* when creating a user | Pick a stronger password, or leave it blank to send a setup link. |
 | *Insufficient scope ... create:users* / *create:user_tickets* | Add the two newer permissions from 5a to the M2M app. |
-| Adding a role shows *Sign-in wasn't confirmed* | Auth0 returned without a new sign-in: check no Action skips the login page, and the server clock is right. |
+| Adding a role shows *Sign-in wasn't confirmed* | Auth0 returned without a new sign-in: check no Action skips the login page. |
 | Roles changed but the user still has old access | They need to log out and back in. |
 | Roles claim is in the token but still *none* | The claim name must equal `AUTH0_ROLES_CLAIM` (default `https://authexample.demo/roles`). |

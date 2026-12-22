@@ -7,14 +7,8 @@
     <section class="card">
         <h1>Sign-in wasn't confirmed</h1>
         <p>You were sent to Auth0 to sign in again, but Auth0 sent you back without a new
-            sign-in (its <code>auth_time</code> is older than the step-up allows), so the role
-            wasn't added.</p>
-        <p>Check that:</p>
-        <ol>
-            <li>No Auth0 Action or rule skips the login page for this application.</li>
-            <li>The server's clock is correct (the check allows <code>AUTH0_STEP_UP_MAX_AGE</code>,
-                default 5 minutes).</li>
-        </ol>
+            sign-in (its <code>auth_time</code> didn't change), so the role wasn't added.</p>
+        <p>Check that no Auth0 Action or rule skips the login page for this application.</p>
         <p>You can see what Auth0 sent on your <a th:href="@{/profile}">profile</a> page under
             <em>ID token claims</em>.</p>
         <div class="button-row">
