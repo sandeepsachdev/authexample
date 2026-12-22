@@ -151,10 +151,13 @@ class UserAdminControllerTests {
     }
 
     @Test
-    void uncheckingEverythingRemovesAllRoles() throws Exception {
+    void uncheckingEverythingRemovesAllRolesAfterSigningInAgain() throws Exception {
         when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of(ADMIN, MEMBER));
+        var session = new org.springframework.mock.web.MockHttpSession();
+        session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange("auth0|ada", java.util.Set.of(), true));
 
-        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").with(admin("auth0|me")).with(csrf()))
+        mvc.perform(post("/admin/users/{id}/roles/apply", "auth0|ada").session(session)
+                .with(admin("auth0|me")).with(csrf()))
             .andExpect(status().is3xxRedirection());
 
         verify(auth0).assignRoles("auth0|ada", List.of());
@@ -301,13 +304,27 @@ class UserAdminControllerTests {
     }
 
     @Test
-    void removingRolesDoesNotNeedReauth() throws Exception {
+    void removingRolesAlsoNeedsReauth() throws Exception {
+        when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of(MEMBER));
+        var session = new org.springframework.mock.web.MockHttpSession();
+
+        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada")
+                .session(session).with(signedInAt("auth0|me", java.time.Instant.now())).with(csrf()))
+            .andExpect(redirectedUrl("/admin/users/auth0%7Cada/roles/verify"));
+
+        assertThat(session.getAttribute(PendingRoleChange.SESSION_KEY))
+            .isEqualTo(new PendingRoleChange("auth0|ada", java.util.Set.of()));
+        verify(auth0, never()).removeRoles(any(), any());
+    }
+
+    @Test
+    void savingWithoutChangesDoesNotNeedReauth() throws Exception {
         when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of(MEMBER));
 
-        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").with(admin("auth0|me")).with(csrf()))
-            .andExpect(redirectedUrl("/admin/users/auth0%7Cada"));
-
-        verify(auth0).removeRoles("auth0|ada", List.of("rol_member"));
+        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").param("roleIds", "rol_member")
+                .with(admin("auth0|me")).with(csrf()))
+            .andExpect(redirectedUrl("/admin/users/auth0%7Cada"))
+            .andExpect(flash().attribute("message", "No changes."));
     }
 
     @Test

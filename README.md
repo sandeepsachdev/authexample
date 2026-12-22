@@ -267,15 +267,15 @@ Notes:
 - The page loads members role by role rather than user by user, to stay within the
   Management API rate limits of free Auth0 tenants.
 
-## 6. Step-up re-authentication when adding a role
+## 6. Step-up re-authentication when changing roles
 
-Giving someone a role grants them more access, so the app asks the admin to **sign in
-again** before it adds a role on a user's page. This is called *step-up authentication*.
-Removing roles doesn't need it.
+Changing someone's roles changes what they can access, so the app asks the admin to
+**sign in again** before it adds or removes any role on a user's page. This is called
+*step-up authentication*. Saving without changing anything doesn't need it.
 
 What the admin sees:
 
-1. They tick a new role and click **Save roles**.
+1. They tick or untick roles and click **Save roles**.
 2. **Every time**, the app sends them to Auth0's login page, which asks for their
    credentials again even though they're still signed in (even if they signed in a moment ago). If the
    tenant requires MFA on every login, Auth0 asks for that too, as for any login.
@@ -327,6 +327,6 @@ want that too, create users without roles and add roles from the user's page.
 | *The user already exists.* when creating a user | That email already has an account; find it in the user list. |
 | *PasswordStrengthError* when creating a user | Pick a stronger password, or leave it blank to send a setup link. |
 | *Insufficient scope ... create:users* / *create:user_tickets* | Add the two newer permissions from 5a to the M2M app. |
-| Adding a role shows *Sign-in wasn't confirmed* | Auth0 returned without a new sign-in: check no Action skips the login page. |
+| Changing roles shows *Sign-in wasn't confirmed* | Auth0 returned without a new sign-in: check no Action skips the login page. |
 | Roles changed but the user still has old access | They need to log out and back in. |
 | Roles claim is in the token but still *none* | The claim name must equal `AUTH0_ROLES_CLAIM` (default `https://authexample.demo/roles`). |

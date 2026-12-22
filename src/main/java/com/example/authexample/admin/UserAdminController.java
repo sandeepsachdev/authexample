@@ -166,9 +166,8 @@ public class UserAdminController {
     }
 
     /**
-     * Saves the ticked roles. Removing roles happens straight away, but adding one is a
-     * privilege grant, so every time the change is parked in the session and the admin
-     * must sign in again before it's applied (step-up authentication).
+     * Saves the ticked roles. Any change (adding or removing roles) is parked in the session,
+     * and every time the admin must sign in again before it's applied (step-up authentication).
      */
     @PostMapping("/{userId}/roles")
     public String updateRoles(@PathVariable String userId,
@@ -183,7 +182,7 @@ public class UserAdminController {
             redirect.addFlashAttribute("error", "You can't remove your own admin role. Ask another admin to do it.");
             return "redirect:/admin/users/{userId}";
         }
-        if (!change.toAdd().isEmpty()) {
+        if (!change.isEmpty()) {
             session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange(userId, wanted));
             return "redirect:/admin/users/{userId}/roles/verify";
         }
