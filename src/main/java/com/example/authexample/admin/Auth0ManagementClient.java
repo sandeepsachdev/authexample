@@ -37,11 +37,25 @@ public class Auth0ManagementClient {
 
     public Auth0ManagementClient(RestClient.Builder builder, String domain, String clientId, String clientSecret,
             Clock clock) {
+        domain = normalizeDomain(domain);
         this.rest = builder.baseUrl("https://" + domain).build();
         this.clientId = clientId;
         this.clientSecret = clientSecret;
         this.audience = "https://" + domain + "/api/v2/";
         this.clock = clock;
+    }
+
+    /**
+     * Accepts AUTH0_DOMAIN written as a bare host ("dev-abc.us.auth0.com") or pasted as a URL
+     * ("https://dev-abc.us.auth0.com/"), and returns the bare host.
+     */
+    static String normalizeDomain(String domain) {
+        String host = domain.strip().replaceFirst("^(?i)https?://", "").replaceAll("/+$", "");
+        if (host.isEmpty() || !host.matches("[A-Za-z0-9.-]+(:\\d+)?")) {
+            throw new IllegalArgumentException("AUTH0_DOMAIN must be a host name like dev-abc123.us.auth0.com, but was '"
+                + domain + "'");
+        }
+        return host;
     }
 
     /** False until AUTH0_MGMT_CLIENT_ID and AUTH0_MGMT_CLIENT_SECRET are set. */

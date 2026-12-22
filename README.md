@@ -42,7 +42,6 @@ src/main/java/com/example/authexample/
     ├── Auth0ManagementClient.java  # calls the Auth0 Management API
     └── UserAdminController.java    # "/admin/users": list users, edit roles
 auth0/add-roles-to-tokens.js     # Post-Login Action to paste into Auth0
-auth0/require-mfa-for-step-up.js # Post-Login Action for step-up MFA
 src/main/resources/
 ├── application.yml              # Auth0 + PORT config (from env vars)
 └── templates/                   # Thymeleaf pages
@@ -268,97 +267,48 @@ Notes:
 - The page loads members role by role rather than user by user, to stay within the
   Management API rate limits of free Auth0 tenants.
 
-## 6. Step-up MFA when adding a role
+## 6. Step-up re-authentication when adding a role
 
-Giving someone a role grants them more access, so the app asks the admin to **confirm
-with multi-factor authentication (MFA)** before it adds a role on a user's page.
-This is called *step-up authentication*. Removing roles doesn't need it.
+Giving someone a role grants them more access, so the app asks the admin to **sign in
+again** before it adds a role on a user's page. This is called *step-up authentication*.
+Removing roles doesn't need it.
 
 What the admin sees:
 
 1. They tick a new role and click **Save roles**.
-2. If they haven't passed MFA in the last 5 minutes, the app sends them to Auth0:
-   - **MFA not required at login** (policy *Never*): the first step-up asks only for an MFA
-     code (unless the Auth0 session has expired, e.g. after a long idle period). After that
-     the session counts as having done MFA, so later step-ups ask for password and code, as below.
-   - **MFA required at login** (policy *Always*): Auth0 asks for the password **and** an MFA
-     code. Auth0 counts the MFA done at login as covering the step-up, so the app forces a
-     completely new login to get a fresh code.
+2. If they haven't signed in within the last 5 minutes, the app sends them to Auth0's login
+   page, which asks for their credentials again even though they're still signed in. If the
+   tenant requires MFA on every login, Auth0 asks for that too, as for any login.
 3. Back in the app, a **Confirm role change** page lists exactly what will be added and
    removed. **Apply changes** saves it; **Cancel** discards it.
 
 How it works:
 
-- The app sends Auth0
-  `acr_values=http://schemas.openid.net/pape/policies/2007/06/multi-factor` (MFA wanted).
-  If the admin's current login already included MFA (`amr` contains `mfa`), it also sends
-  `prompt=login` for a completely new login; otherwise Auth0 reuses the session and skips
-  the password. See `StepUpAuthorizationRequestResolver`.
-- An Auth0 Action sees that `acr_values`, challenges the user with one of their MFA
-  factors (`api.authentication.challengeWithAny`), and adds the claim
-  `"https://authexample.demo/step_up_mfa": true` to the ID token. Auth0 only issues the
-  token after the challenge is passed, so the claim proves MFA happened in that login.
-- The app only adds roles if that claim is present and the token was issued (`iat`) under
-  5 minutes ago (`RecentMfa`). It checks again when the change is applied.
-  - It doesn't trust `"amr": ["mfa"]` alone: Auth0 also sets that when MFA was done earlier
-    in the session, without a new challenge.
-  - It doesn't use `auth_time`: without a password step, that can still be the time of
-    the original login.
-- If the admin comes back from Auth0 without the claim, the app shows a page explaining
-  what to check in Auth0, instead of sending them round in a loop.
+- The app sends Auth0 `prompt=login` (show the login page instead of reusing the session)
+  and `max_age=0` (the session doesn't count as recent; Auth0 must include `auth_time`).
+  See `StepUpAuthorizationRequestResolver`. No Auth0 Action or setting is needed.
+- The app only adds roles if the ID token's `auth_time` (when the admin actually entered
+  their credentials) is under 5 minutes ago (`RecentLogin`). It checks again when the
+  change is applied.
+  - It doesn't use `iat`: a silent login that reuses the Auth0 session gets a new token
+    but keeps the old `auth_time`.
+- If the admin comes back from Auth0 without a fresh sign-in, the app shows a page
+  explaining what to check, instead of sending them round in a loop.
 - While the admin is away at Auth0, the requested change waits in their session.
 
-### 6a. Turn on an MFA factor
-
-1. **Security → Multi-factor Auth**.
-2. Enable at least one factor, e.g. **One-time Password** (Google Authenticator, 1Password,
-   Authy, etc.) or **Auth0 Guardian** push notifications.
-3. Under **Require Multi-factor Auth** choose:
-   - **Never**: MFA only for step-up (code only the first time in a session); or
-   - **Always**: MFA on every login too, and step-up asks for password and code.
-
-An admin who has never used MFA will be asked to enrol a factor the first time (scan a QR
-code with their authenticator app).
-
-### 6b. Add the step-up Action
-
-1. **Actions → Library → Create Action → Build from scratch**.
-2. Name: `Require MFA for step-up`, Trigger: **Login / Post Login** → **Create**.
-3. Replace the code with [`auth0/require-mfa-for-step-up.js`](auth0/require-mfa-for-step-up.js):
-
-   ```js
-   exports.onExecutePostLogin = async (event, api) => {
-     const MFA_ACR = 'http://schemas.openid.net/pape/policies/2007/06/multi-factor';
-     const requested = (event.transaction && event.transaction.acr_values) || [];
-     if (!requested.includes(MFA_ACR)) {
-       return;
-     }
-     const enrolled = (event.user.enrolledFactors || []).map((factor) => ({ type: factor.type }));
-     if (enrolled.length > 0) {
-       api.authentication.challengeWithAny(enrolled);   // always ask, even if MFA was done earlier
-     } else {
-       api.multifactor.enable('any', { allowRememberBrowser: false });   // first-time enrolment
-     }
-     api.idToken.setCustomClaim('https://authexample.demo/step_up_mfa', true);
-   };
-   ```
-4. **Deploy**.
-5. **Actions → Triggers → post-login**: drag **Require MFA for step-up** into the flow
-   (before or after **Add roles to tokens**, either works) and **Apply**.
-
-### 6c. Try it
+### 6a. Try it
 
 As an admin, open a user, tick a role they don't have and click **Save roles**. You
-should be asked for an MFA code (no password), then see the confirmation page. Your
-**Profile** page lists the ID token claims; after a step-up it should include
-`https://authexample.demo/step_up_mfa: true`.
+should be asked to sign in again, then see the confirmation page. Your **Profile** page
+lists the ID token claims; after a step-up `auth_time` should be a moment ago.
 
-If you change the claim name in the Action, set `AUTH0_STEP_UP_CLAIM` to match.
+If you set up the earlier MFA step-up Action (*Require MFA for step-up*), remove it from
+**Actions → Triggers → post-login**; the app no longer asks for it.
 
 To change the 5-minute window, set `AUTH0_STEP_UP_MAX_AGE` (e.g. `10m`, `30s`).
 
-Note: the **New user** form's role checkboxes don't ask for MFA. If you want that too,
-create users without roles and add roles from the user's page.
+Note: the **New user** form's role checkboxes don't ask the admin to sign in again. If you
+want that too, create users without roles and add roles from the user's page.
 
 ## Troubleshooting
 
@@ -375,7 +325,6 @@ create users without roles and add roles from the user's page.
 | *The user already exists.* when creating a user | That email already has an account; find it in the user list. |
 | *PasswordStrengthError* when creating a user | Pick a stronger password, or leave it blank to send a setup link. |
 | *Insufficient scope ... create:users* / *create:user_tickets* | Add the two newer permissions from 5a to the M2M app. |
-| Adding a role shows *MFA check didn't happen* | The step-up Action isn't the latest version, isn't deployed, or isn't in the post-login flow; or no MFA factor is enabled (6a, 6b). |
-| Auth0 asks for the password during step-up | Their Auth0 session had expired; that's expected. |
+| Adding a role shows *Sign-in wasn't confirmed* | Auth0 returned without a new sign-in: check no Action skips the login page, and the server clock is right. |
 | Roles changed but the user still has old access | They need to log out and back in. |
 | Roles claim is in the token but still *none* | The claim name must equal `AUTH0_ROLES_CLAIM` (default `https://authexample.demo/roles`). |

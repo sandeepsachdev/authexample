@@ -61,19 +61,16 @@ public class UserAdminController {
     private final String connection;
     private final ObjectMapper json;
     private final Duration stepUpMaxAge;
-    private final String stepUpClaim;
     private final Clock clock = Clock.systemUTC();
     private final RequestCache requestCache = new HttpSessionRequestCache();
 
     public UserAdminController(Auth0ManagementClient auth0,
             @Value("${app.auth0.management.connection}") String connection,
             @Value("${app.auth0.step-up-max-age}") Duration stepUpMaxAge,
-            @Value("${app.auth0.step-up-claim}") String stepUpClaim,
             ObjectMapper json) {
         this.auth0 = auth0;
         this.connection = connection;
         this.stepUpMaxAge = stepUpMaxAge;
-        this.stepUpClaim = stepUpClaim;
         this.json = json;
     }
 
@@ -177,7 +174,7 @@ public class UserAdminController {
 
     /**
      * Saves the ticked roles. Removing roles happens straight away, but adding one is a
-     * privilege grant, so it first requires the admin to have passed MFA recently
+     * privilege grant, so it first requires the admin to have signed in again recently
      * (step-up authentication). Otherwise the change is parked in the session and the
      * admin is sent to verify.
      */
@@ -202,8 +199,8 @@ public class UserAdminController {
     }
 
     /**
-     * Step-up checkpoint. Without a recent MFA login, remember this URL and send the admin
-     * to Auth0 to confirm with MFA; Spring Security brings them back here afterwards.
+     * Step-up checkpoint. Without a recent login, remember this URL and send the admin
+     * to Auth0 to sign in again; Spring Security brings them back here afterwards.
      * With one, show the pending change for a final confirmation.
      */
     @GetMapping("/{userId}/roles/verify")
@@ -216,8 +213,8 @@ public class UserAdminController {
             return "redirect:/admin/users/{userId}";
         }
         if (!steppedUp(currentUser)) {
-            // Already been to Auth0 and still no step-up claim: Auth0 isn't set up for it.
-            // Show what to fix instead of redirecting in a loop.
+            // Already been to Auth0 and still no fresh login: Auth0 reused the session anyway.
+            // Show what to check instead of redirecting in a loop.
             if (userId.equals(session.getAttribute(STEP_UP_ATTEMPTED))) {
                 session.removeAttribute(STEP_UP_ATTEMPTED);
                 model.addAttribute("userId", userId);
@@ -225,17 +222,16 @@ public class UserAdminController {
             }
             session.setAttribute(STEP_UP_ATTEMPTED, userId);
             requestCache.saveRequest(request, response);
-            return "redirect:/oauth2/authorization/auth0?" + StepUpAuthorizationRequestResolver.STEP_UP_PARAMETER
-                + (sessionAlreadyDidMfa(currentUser) ? "=" + StepUpAuthorizationRequestResolver.FRESH_LOGIN : "");
+            return "redirect:/oauth2/authorization/auth0?" + StepUpAuthorizationRequestResolver.STEP_UP_PARAMETER;
         }
         session.removeAttribute(STEP_UP_ATTEMPTED);
-        model.addAttribute("verifiedAt", currentUser.getIssuedAt());
+        model.addAttribute("verifiedAt", currentUser.getAuthenticatedAt());
         model.addAttribute("user", auth0.getUser(userId));
         model.addAttribute("change", RoleChange.of(auth0.listRoles(), auth0.getUserRoles(userId), pending.wantedRoleIds()));
         return "admin/roles-confirm";
     }
 
-    /** Applies the parked change once the admin confirms, re-checking MFA in case it went stale. */
+    /** Applies the parked change once the admin confirms, re-checking the login in case it went stale. */
     @PostMapping("/{userId}/roles/apply")
     public String applyPendingRoleChange(@PathVariable String userId,
             @AuthenticationPrincipal OidcUser currentUser,
@@ -266,22 +262,12 @@ public class UserAdminController {
         return "redirect:/admin/users/{userId}";
     }
 
-    /**
-     * True if the admin's Auth0 session already passed MFA (e.g. MFA is required at login).
-     * Auth0 then won't ask for a code again on a step-up that reuses the session, so the
-     * step-up must be a completely new login instead.
-     */
-    private static boolean sessionAlreadyDidMfa(OidcUser user) {
-        List<String> methods = user.getAuthenticationMethods();
-        return methods != null && methods.contains("mfa");
-    }
-
     private boolean steppedUp(OidcUser user) {
-        boolean verified = RecentMfa.verified(user, stepUpClaim, stepUpMaxAge, clock);
+        boolean verified = RecentLogin.verified(user, stepUpMaxAge, clock);
         // Visible in Railway's deploy logs: shows exactly what Auth0 sent back.
-        log.info("Step-up check for {}: {}={}, amr={}, iat={}, auth_time={} -> {}",
-            user.getSubject(), stepUpClaim, user.getClaims().get(stepUpClaim), user.getAuthenticationMethods(),
-            user.getIssuedAt(), user.getAuthenticatedAt(), verified ? "verified" : "step-up needed");
+        log.info("Step-up check for {}: auth_time={}, iat={}, amr={} -> {}",
+            user.getSubject(), user.getAuthenticatedAt(), user.getIssuedAt(), user.getAuthenticationMethods(),
+            verified ? "verified" : "step-up needed");
         return verified;
     }
 

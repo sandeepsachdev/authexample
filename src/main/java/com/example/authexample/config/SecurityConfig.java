@@ -40,7 +40,7 @@ public class SecurityConfig {
                 .anyRequest().authenticated())
             // Redirects unauthenticated users to Auth0's Universal Login page,
             // and maps the Auth0 roles claim to Spring Security roles on the way back.
-            // "?mfa" on the login URL requests a fresh login with MFA (step-up authentication).
+            // "?reauth" on the login URL forces the user to sign in again (step-up authentication).
             .oauth2Login(oauth2 -> oauth2
                 .authorizationEndpoint(authz -> authz
                     .authorizationRequestResolver(new StepUpAuthorizationRequestResolver(clientRegistrations)))
