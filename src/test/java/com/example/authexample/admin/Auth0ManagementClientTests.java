@@ -1,6 +1,7 @@
 package com.example.authexample.admin;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
@@ -99,6 +100,14 @@ class Auth0ManagementClientTests {
 
         assertThat(client.roleMemberIds("rol_1")).hasSize(101).contains("auth0|0", "auth0|100");
         server.verify();
+    }
+
+    @Test
+    void acceptsDomainWrittenAsUrl() {
+        assertThat(Auth0ManagementClient.normalizeDomain(" https://example.auth0.com/ ")).isEqualTo("example.auth0.com");
+        assertThat(Auth0ManagementClient.normalizeDomain("example.auth0.com")).isEqualTo("example.auth0.com");
+        assertThatIllegalArgumentException().isThrownBy(() -> Auth0ManagementClient.normalizeDomain(""));
+        assertThatIllegalArgumentException().isThrownBy(() -> Auth0ManagementClient.normalizeDomain("example.auth0.com/x"));
     }
 
     @Test

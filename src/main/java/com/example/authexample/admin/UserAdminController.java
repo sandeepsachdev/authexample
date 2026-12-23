@@ -1,6 +1,5 @@
 package com.example.authexample.admin;
 
-import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -54,26 +53,17 @@ public class UserAdminController {
     static final int PER_PAGE = 25;
     private static final String ADMIN_ROLE = "admin";
     static final Duration SETUP_LINK_VALIDITY = Duration.ofDays(7);
-    /** Session flag: we've sent the admin to Auth0 for step-up and are waiting for them back. */
-    static final String STEP_UP_ATTEMPTED = UserAdminController.class.getName() + ".STEP_UP_ATTEMPTED";
 
     private final Auth0ManagementClient auth0;
     private final String connection;
     private final ObjectMapper json;
-    private final Duration stepUpMaxAge;
-    private final String stepUpClaim;
-    private final Clock clock = Clock.systemUTC();
     private final RequestCache requestCache = new HttpSessionRequestCache();
 
     public UserAdminController(Auth0ManagementClient auth0,
             @Value("${app.auth0.management.connection}") String connection,
-            @Value("${app.auth0.step-up-max-age}") Duration stepUpMaxAge,
-            @Value("${app.auth0.step-up-claim}") String stepUpClaim,
             ObjectMapper json) {
         this.auth0 = auth0;
         this.connection = connection;
-        this.stepUpMaxAge = stepUpMaxAge;
-        this.stepUpClaim = stepUpClaim;
         this.json = json;
     }
 
@@ -176,10 +166,8 @@ public class UserAdminController {
     }
 
     /**
-     * Saves the ticked roles. Removing roles happens straight away, but adding one is a
-     * privilege grant, so it first requires the admin to have passed MFA recently
-     * (step-up authentication). Otherwise the change is parked in the session and the
-     * admin is sent to verify.
+     * Saves the ticked roles. Any change (adding or removing roles) is parked in the session,
+     * and every time the admin must sign in again before it's applied (step-up authentication).
      */
     @PostMapping("/{userId}/roles")
     public String updateRoles(@PathVariable String userId,
@@ -194,7 +182,7 @@ public class UserAdminController {
             redirect.addFlashAttribute("error", "You can't remove your own admin role. Ask another admin to do it.");
             return "redirect:/admin/users/{userId}";
         }
-        if (!change.toAdd().isEmpty() && !steppedUp(currentUser)) {
+        if (!change.isEmpty()) {
             session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange(userId, wanted));
             return "redirect:/admin/users/{userId}/roles/verify";
         }
@@ -202,9 +190,9 @@ public class UserAdminController {
     }
 
     /**
-     * Step-up checkpoint. Without a recent MFA login, remember this URL and send the admin
-     * to Auth0 to confirm with MFA; Spring Security brings them back here afterwards.
-     * With one, show the pending change for a final confirmation.
+     * Step-up checkpoint. The first visit remembers this URL and sends the admin to Auth0 to
+     * sign in again; Spring Security brings them back here afterwards. If they did sign in
+     * again, the pending change is marked as re-authenticated and shown for a final confirmation.
      */
     @GetMapping("/{userId}/roles/verify")
     public String verifyRoleChange(@PathVariable String userId,
@@ -215,27 +203,36 @@ public class UserAdminController {
         if (pending == null) {
             return "redirect:/admin/users/{userId}";
         }
-        if (!steppedUp(currentUser)) {
-            // Already been to Auth0 and still no step-up claim: Auth0 isn't set up for it.
-            // Show what to fix instead of redirecting in a loop.
-            if (userId.equals(session.getAttribute(STEP_UP_ATTEMPTED))) {
-                session.removeAttribute(STEP_UP_ATTEMPTED);
+        if (!pending.reauthenticated()) {
+            StepUpAttempt attempt = session.getAttribute(StepUpAttempt.SESSION_KEY) instanceof StepUpAttempt a
+                && a.userId().equals(userId) ? a : null;
+            if (attempt == null) {
+                session.setAttribute(StepUpAttempt.SESSION_KEY, new StepUpAttempt(userId, currentUser.getAuthenticatedAt()));
+                requestCache.saveRequest(request, response);
+                return "redirect:/oauth2/authorization/auth0?" + StepUpAuthorizationRequestResolver.STEP_UP_PARAMETER;
+            }
+            session.removeAttribute(StepUpAttempt.SESSION_KEY);
+            boolean signedInAgain = attempt.signedInAgain(currentUser);
+            // Visible in Railway's deploy logs: shows exactly what Auth0 sent back.
+            log.info("Step-up check for {}: auth_time before={}, after={}, amr={} -> {}",
+                currentUser.getSubject(), attempt.authTimeBefore(), currentUser.getAuthenticatedAt(),
+                currentUser.getAuthenticationMethods(), signedInAgain ? "signed in again" : "not signed in again");
+            if (!signedInAgain) {
+                // Back from Auth0 without a new sign-in. Show what to check instead of
+                // redirecting in a loop; "Try again" starts a new attempt.
                 model.addAttribute("userId", userId);
                 return "admin/step-up-failed";
             }
-            session.setAttribute(STEP_UP_ATTEMPTED, userId);
-            requestCache.saveRequest(request, response);
-            return "redirect:/oauth2/authorization/auth0?" + StepUpAuthorizationRequestResolver.STEP_UP_PARAMETER
-                + (sessionAlreadyDidMfa(currentUser) ? "=" + StepUpAuthorizationRequestResolver.FRESH_LOGIN : "");
+            pending = pending.markReauthenticated();
+            session.setAttribute(PendingRoleChange.SESSION_KEY, pending);
         }
-        session.removeAttribute(STEP_UP_ATTEMPTED);
-        model.addAttribute("verifiedAt", currentUser.getIssuedAt());
+        model.addAttribute("verifiedAt", currentUser.getAuthenticatedAt());
         model.addAttribute("user", auth0.getUser(userId));
         model.addAttribute("change", RoleChange.of(auth0.listRoles(), auth0.getUserRoles(userId), pending.wantedRoleIds()));
         return "admin/roles-confirm";
     }
 
-    /** Applies the parked change once the admin confirms, re-checking MFA in case it went stale. */
+    /** Applies the parked change once the admin has signed in again and confirms. One use only. */
     @PostMapping("/{userId}/roles/apply")
     public String applyPendingRoleChange(@PathVariable String userId,
             @AuthenticationPrincipal OidcUser currentUser,
@@ -245,7 +242,7 @@ public class UserAdminController {
             redirect.addFlashAttribute("error", "Nothing to apply. Please make the change again.");
             return "redirect:/admin/users/{userId}";
         }
-        if (!steppedUp(currentUser)) {
+        if (!pending.reauthenticated()) {
             return "redirect:/admin/users/{userId}/roles/verify";
         }
         session.removeAttribute(PendingRoleChange.SESSION_KEY);
@@ -264,25 +261,6 @@ public class UserAdminController {
         session.removeAttribute(PendingRoleChange.SESSION_KEY);
         redirect.addFlashAttribute("message", "No changes were made.");
         return "redirect:/admin/users/{userId}";
-    }
-
-    /**
-     * True if the admin's Auth0 session already passed MFA (e.g. MFA is required at login).
-     * Auth0 then won't ask for a code again on a step-up that reuses the session, so the
-     * step-up must be a completely new login instead.
-     */
-    private static boolean sessionAlreadyDidMfa(OidcUser user) {
-        List<String> methods = user.getAuthenticationMethods();
-        return methods != null && methods.contains("mfa");
-    }
-
-    private boolean steppedUp(OidcUser user) {
-        boolean verified = RecentMfa.verified(user, stepUpClaim, stepUpMaxAge, clock);
-        // Visible in Railway's deploy logs: shows exactly what Auth0 sent back.
-        log.info("Step-up check for {}: {}={}, amr={}, iat={}, auth_time={} -> {}",
-            user.getSubject(), stepUpClaim, user.getClaims().get(stepUpClaim), user.getAuthenticationMethods(),
-            user.getIssuedAt(), user.getAuthenticatedAt(), verified ? "verified" : "step-up needed");
-        return verified;
     }
 
     private String apply(String userId, RoleChange change, RedirectAttributes redirect) {

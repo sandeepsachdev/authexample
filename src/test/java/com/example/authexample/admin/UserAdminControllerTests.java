@@ -66,23 +66,28 @@ class UserAdminControllerTests {
         when(auth0.listRoles()).thenReturn(List.of(ADMIN, MEMBER));
     }
 
-    /** An admin whose last login did not include MFA. */
+    private static final java.time.Instant FIRST_LOGIN = java.time.Instant.now().minus(java.time.Duration.ofHours(8));
+
+    /** An admin who signed in hours ago (the token itself may be newer, from a silent login). */
     private static RequestPostProcessor admin(String subject) {
+        return signedInAt(subject, FIRST_LOGIN);
+    }
+
+    /** An admin whose last sign-in (auth_time) was at {@code authTime}. */
+    private static RequestPostProcessor signedInAt(String subject, java.time.Instant authTime) {
         return oidcLogin()
-            .idToken(t -> t.subject(subject))
+            .idToken(t -> t.subject(subject)
+                .issuedAt(java.time.Instant.now())
+                .claim("auth_time", authTime))
             .authorities(new SimpleGrantedAuthority("ROLE_ADMIN"));
     }
 
-    /** An admin whose ID token from a step-up MFA login was issued {@code ago} ago. */
-    private static RequestPostProcessor adminWithMfa(String subject, java.time.Duration ago) {
-        return oidcLogin()
-            .idToken(t -> t.subject(subject)
-                .claim("amr", List.of("mfa"))
-                .claim("https://authexample.demo/step_up_mfa", true)
-                .issuedAt(java.time.Instant.now().minus(ago))
-                // Step-up reuses the Auth0 session, so auth_time can be the original login.
-                .claim("auth_time", java.time.Instant.now().minus(java.time.Duration.ofHours(8))))
-            .authorities(new SimpleGrantedAuthority("ROLE_ADMIN"));
+    /** A session where the admin has gone to Auth0 to sign in again for this change. */
+    private static org.springframework.mock.web.MockHttpSession awaitingReauth(PendingRoleChange pending) {
+        var session = new org.springframework.mock.web.MockHttpSession();
+        session.setAttribute(PendingRoleChange.SESSION_KEY, pending);
+        session.setAttribute(StepUpAttempt.SESSION_KEY, new StepUpAttempt(pending.userId(), FIRST_LOGIN));
+        return session;
     }
 
     @Test
@@ -122,12 +127,22 @@ class UserAdminControllerTests {
     }
 
     @Test
-    void savingRolesAddsAndRemovesTheDifference() throws Exception {
+    void savingRolesAddsAndRemovesTheDifferenceAfterSigningInAgain() throws Exception {
+        when(auth0.getUser("auth0|ada")).thenReturn(ADA);
         when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of(MEMBER));
+        var session = new org.springframework.mock.web.MockHttpSession();
 
         mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").param("roleIds", "rol_admin")
-                .with(adminWithMfa("auth0|me", java.time.Duration.ofMinutes(1))).with(csrf()))
-            .andExpect(status().is3xxRedirection())
+                .session(session).with(admin("auth0|me")).with(csrf()))
+            .andExpect(redirectedUrl("/admin/users/auth0%7Cada/roles/verify"));
+        mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session).with(admin("auth0|me")))
+            .andExpect(redirectedUrl("/oauth2/authorization/auth0?reauth"));
+        // Back from Auth0 with a new sign-in.
+        mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session)
+                .with(signedInAt("auth0|me", java.time.Instant.now())))
+            .andExpect(view().name("admin/roles-confirm"));
+        mvc.perform(post("/admin/users/{id}/roles/apply", "auth0|ada").session(session)
+                .with(signedInAt("auth0|me", java.time.Instant.now())).with(csrf()))
             .andExpect(redirectedUrl("/admin/users/auth0%7Cada"))
             .andExpect(flash().attribute("message", containsString("Roles updated")));
 
@@ -136,10 +151,13 @@ class UserAdminControllerTests {
     }
 
     @Test
-    void uncheckingEverythingRemovesAllRoles() throws Exception {
+    void uncheckingEverythingRemovesAllRolesAfterSigningInAgain() throws Exception {
         when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of(ADMIN, MEMBER));
+        var session = new org.springframework.mock.web.MockHttpSession();
+        session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange("auth0|ada", java.util.Set.of(), true));
 
-        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").with(admin("auth0|me")).with(csrf()))
+        mvc.perform(post("/admin/users/{id}/roles/apply", "auth0|ada").session(session)
+                .with(admin("auth0|me")).with(csrf()))
             .andExpect(status().is3xxRedirection());
 
         verify(auth0).assignRoles("auth0|ada", List.of());
@@ -266,15 +284,16 @@ class UserAdminControllerTests {
         verify(auth0, never()).createUser(any(), any(), any(), any());
     }
 
-    // ---- Step-up MFA when adding roles ----
+    // ---- Step-up re-authentication when adding roles ----
 
     @Test
-    void addingRoleWithoutMfaParksChangeAndAsksForVerification() throws Exception {
+    void addingRoleAlwaysParksChangeAndAsksForVerification() throws Exception {
         when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of(MEMBER));
         var session = new org.springframework.mock.web.MockHttpSession();
 
+        // Even straight after signing in, adding a role needs another sign-in.
         mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").param("roleIds", "rol_member", "rol_admin")
-                .session(session).with(admin("auth0|me")).with(csrf()))
+                .session(session).with(signedInAt("auth0|me", java.time.Instant.now())).with(csrf()))
             .andExpect(status().is3xxRedirection())
             .andExpect(redirectedUrl("/admin/users/auth0%7Cada/roles/verify"));
 
@@ -285,34 +304,37 @@ class UserAdminControllerTests {
     }
 
     @Test
-    void mfaFromAnOldLoginDoesNotCount() throws Exception {
-        when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of());
+    void removingRolesAlsoNeedsReauth() throws Exception {
+        when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of(MEMBER));
+        var session = new org.springframework.mock.web.MockHttpSession();
 
-        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").param("roleIds", "rol_admin")
-                .with(adminWithMfa("auth0|me", java.time.Duration.ofHours(1))).with(csrf()))
+        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada")
+                .session(session).with(signedInAt("auth0|me", java.time.Instant.now())).with(csrf()))
             .andExpect(redirectedUrl("/admin/users/auth0%7Cada/roles/verify"));
 
-        verify(auth0, never()).assignRoles(any(), any());
+        assertThat(session.getAttribute(PendingRoleChange.SESSION_KEY))
+            .isEqualTo(new PendingRoleChange("auth0|ada", java.util.Set.of()));
+        verify(auth0, never()).removeRoles(any(), any());
     }
 
     @Test
-    void removingRolesDoesNotNeedMfa() throws Exception {
+    void savingWithoutChangesDoesNotNeedReauth() throws Exception {
         when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of(MEMBER));
 
-        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").with(admin("auth0|me")).with(csrf()))
-            .andExpect(redirectedUrl("/admin/users/auth0%7Cada"));
-
-        verify(auth0).removeRoles("auth0|ada", List.of("rol_member"));
+        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").param("roleIds", "rol_member")
+                .with(admin("auth0|me")).with(csrf()))
+            .andExpect(redirectedUrl("/admin/users/auth0%7Cada"))
+            .andExpect(flash().attribute("message", "No changes."));
     }
 
     @Test
-    void verifyWithoutMfaSendsAdminToStepUpLoginAndRemembersWhereToComeBack() throws Exception {
+    void verifySendsAdminToSignInAgainAndRemembersWhereToComeBack() throws Exception {
         var session = new org.springframework.mock.web.MockHttpSession();
         session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange("auth0|ada", java.util.Set.of("rol_admin")));
 
         mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session).with(admin("auth0|me")))
-            .andExpect(redirectedUrl("/oauth2/authorization/auth0?mfa"));
-        assertThat(session.getAttribute(UserAdminController.STEP_UP_ATTEMPTED)).isEqualTo("auth0|ada");
+            .andExpect(redirectedUrl("/oauth2/authorization/auth0?reauth"));
+        assertThat(session.getAttribute(StepUpAttempt.SESSION_KEY)).isEqualTo(new StepUpAttempt("auth0|ada", FIRST_LOGIN));
 
         var saved = (org.springframework.security.web.savedrequest.SavedRequest)
             session.getAttribute("SPRING_SECURITY_SAVED_REQUEST");
@@ -320,81 +342,142 @@ class UserAdminControllerTests {
     }
 
     @Test
-    void stepUpLoginAsksAuth0ForMfaButNotForThePassword() throws Exception {
-        String stepUp = mvc.perform(get("/oauth2/authorization/auth0").param("mfa", ""))
+    void stepUpLoginForcesAuth0ToAskForCredentialsAgain() throws Exception {
+        String stepUp = mvc.perform(get("/oauth2/authorization/auth0").param("reauth", ""))
             .andExpect(status().is3xxRedirection())
             .andReturn().getResponse().getRedirectedUrl();
         String normal = mvc.perform(get("/oauth2/authorization/auth0"))
             .andReturn().getResponse().getRedirectedUrl();
 
         assertThat(stepUp).startsWith("https://example.auth0.com/authorize?")
-            .doesNotContain("prompt=")
-            .contains("acr_values=http://schemas.openid.net/pape/policies/2007/06/multi-factor");
-        assertThat(normal).doesNotContain("prompt=").doesNotContain("acr_values");
+            .contains("prompt=login")
+            .contains("max_age=0")
+            .doesNotContain("acr_values");
+        assertThat(normal).doesNotContain("prompt=").doesNotContain("max_age").doesNotContain("acr_values");
     }
 
     @Test
-    void stepUpWithFreshLoginAlsoAsksForThePassword() throws Exception {
-        String url = mvc.perform(get("/oauth2/authorization/auth0").param("mfa", "login"))
-            .andReturn().getResponse().getRedirectedUrl();
-
-        assertThat(url).contains("prompt=login")
-            .contains("acr_values=http://schemas.openid.net/pape/policies/2007/06/multi-factor");
-    }
-
-    @Test
-    void whenLoginAlreadyUsedMfaStepUpForcesACompletelyNewLogin() throws Exception {
-        var session = new org.springframework.mock.web.MockHttpSession();
-        session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange("auth0|ada", java.util.Set.of("rol_admin")));
-
-        // MFA required at login: amr=mfa, but no step-up claim yet.
-        mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session)
-                .with(oidcLogin()
-                    .idToken(t -> t.subject("auth0|me").claim("amr", List.of("mfa")))
-                    .authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
-            .andExpect(redirectedUrl("/oauth2/authorization/auth0?mfa=login"));
-    }
-
-    @Test
-    void verifyWithFreshMfaShowsConfirmation() throws Exception {
+    void comingBackSignedInAgainShowsConfirmation() throws Exception {
         when(auth0.getUser("auth0|ada")).thenReturn(ADA);
         when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of(MEMBER));
-        var session = new org.springframework.mock.web.MockHttpSession();
-        session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange("auth0|ada", java.util.Set.of("rol_admin")));
+        var session = awaitingReauth(new PendingRoleChange("auth0|ada", java.util.Set.of("rol_admin")));
 
         mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session)
-                .with(adminWithMfa("auth0|me", java.time.Duration.ofSeconds(10))))
+                .with(signedInAt("auth0|me", java.time.Instant.now())))
             .andExpect(status().isOk())
             .andExpect(content().string(containsString("Identity verified")))
             .andExpect(content().string(containsString("Add <span class=\"badge admin\">admin</span>")))
             .andExpect(content().string(containsString("Remove <span class=\"badge blocked\">member</span>")));
 
+        assertThat(session.getAttribute(StepUpAttempt.SESSION_KEY)).isNull();
+        assertThat(((PendingRoleChange) session.getAttribute(PendingRoleChange.SESSION_KEY)).reauthenticated()).isTrue();
         verify(auth0, never()).assignRoles(any(), any());
     }
 
     @Test
-    void applyWithFreshMfaMakesTheChangeOnce() throws Exception {
-        when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of(MEMBER));
-        var session = new org.springframework.mock.web.MockHttpSession();
-        session.setAttribute(PendingRoleChange.SESSION_KEY,
-            new PendingRoleChange("auth0|ada", java.util.Set.of("rol_member", "rol_admin")));
+    void comingBackWithTheSameSignInShowsHelpInsteadOfLooping() throws Exception {
+        var session = awaitingReauth(new PendingRoleChange("auth0|ada", java.util.Set.of("rol_admin")));
 
-        mvc.perform(post("/admin/users/{id}/roles/apply", "auth0|ada").session(session)
-                .with(adminWithMfa("auth0|me", java.time.Duration.ofMinutes(1))).with(csrf()))
-            .andExpect(redirectedUrl("/admin/users/auth0%7Cada"))
-            .andExpect(flash().attribute("message", containsString("Roles updated")));
+        // amr=mfa and a brand-new token, but auth_time unchanged: Auth0 reused the session.
+        mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session)
+                .with(oidcLogin()
+                    .idToken(t -> t.subject("auth0|me").claim("amr", List.of("mfa")).issuedAt(java.time.Instant.now())
+                        .claim("auth_time", FIRST_LOGIN))
+                    .authorities(new SimpleGrantedAuthority("ROLE_ADMIN"))))
+            .andExpect(status().isOk())
+            .andExpect(view().name("admin/step-up-failed"))
+            .andExpect(content().string(containsString("sent to Auth0 to sign in again")));
 
-        verify(auth0).assignRoles("auth0|ada", List.of("rol_admin"));
-        assertThat(session.getAttribute(PendingRoleChange.SESSION_KEY)).isNull();
+        // Cleared, so "Try again" goes back to Auth0 rather than straight to this page.
+        assertThat(session.getAttribute(StepUpAttempt.SESSION_KEY)).isNull();
+        assertThat(((PendingRoleChange) session.getAttribute(PendingRoleChange.SESSION_KEY)).reauthenticated()).isFalse();
+        verify(auth0, never()).assignRoles(any(), any());
     }
 
     @Test
-    void applyWithoutMfaGoesBackToVerification() throws Exception {
+    void applyAfterSigningInAgainMakesTheChangeOnce() throws Exception {
+        when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of(MEMBER));
+        var session = new org.springframework.mock.web.MockHttpSession();
+        session.setAttribute(PendingRoleChange.SESSION_KEY,
+            new PendingRoleChange("auth0|ada", java.util.Set.of("rol_member", "rol_admin"), true));
+
+        mvc.perform(post("/admin/users/{id}/roles/apply", "auth0|ada").session(session)
+                .with(admin("auth0|me")).with(csrf()))
+            .andExpect(redirectedUrl("/admin/users/auth0%7Cada"))
+            .andExpect(flash().attribute("message", containsString("Roles updated")));
+        verify(auth0).assignRoles("auth0|ada", List.of("rol_admin"));
+        assertThat(session.getAttribute(PendingRoleChange.SESSION_KEY)).isNull();
+
+        // The sign-in was used up: a second apply has nothing to apply.
+        mvc.perform(post("/admin/users/{id}/roles/apply", "auth0|ada").session(session)
+                .with(admin("auth0|me")).with(csrf()))
+            .andExpect(flash().attribute("error", containsString("Nothing to apply")));
+    }
+
+    @Test
+    void nextRoleChangeNeedsAnotherSignIn() throws Exception {
+        when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of());
+        var session = new org.springframework.mock.web.MockHttpSession();
+        session.setAttribute(PendingRoleChange.SESSION_KEY,
+            new PendingRoleChange("auth0|ada", java.util.Set.of("rol_member"), true));
+
+        // A new selection replaces the re-authenticated one and starts over.
+        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").param("roleIds", "rol_admin")
+                .session(session).with(signedInAt("auth0|me", java.time.Instant.now())).with(csrf()))
+            .andExpect(redirectedUrl("/admin/users/auth0%7Cada/roles/verify"));
+        mvc.perform(post("/admin/users/{id}/roles/apply", "auth0|ada").session(session)
+                .with(signedInAt("auth0|me", java.time.Instant.now())).with(csrf()))
+            .andExpect(redirectedUrl("/admin/users/auth0%7Cada/roles/verify"));
+
+        verify(auth0, never()).assignRoles(any(), any());
+    }
+
+    @Test
+    void everyRoleChangeInARowAsksToSignInAgain() throws Exception {
+        when(auth0.getUser("auth0|ada")).thenReturn(ADA);
+        when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of());
+        var session = new org.springframework.mock.web.MockHttpSession();
+        java.time.Instant firstReauth = java.time.Instant.now().minusSeconds(30);
+        java.time.Instant secondReauth = java.time.Instant.now();
+
+        // First change: sign in again, confirm, apply.
+        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").param("roleIds", "rol_member")
+                .session(session).with(admin("auth0|me")).with(csrf()))
+            .andExpect(redirectedUrl("/admin/users/auth0%7Cada/roles/verify"));
+        mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session).with(admin("auth0|me")))
+            .andExpect(redirectedUrl("/oauth2/authorization/auth0?reauth"));
+        mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session)
+                .with(signedInAt("auth0|me", firstReauth)))
+            .andExpect(view().name("admin/roles-confirm"));
+        mvc.perform(post("/admin/users/{id}/roles/apply", "auth0|ada").session(session)
+                .with(signedInAt("auth0|me", firstReauth)).with(csrf()))
+            .andExpect(flash().attribute("message", containsString("Roles updated")));
+
+        // Second change seconds later, still on that fresh login: must sign in again.
+        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").param("roleIds", "rol_admin")
+                .session(session).with(signedInAt("auth0|me", firstReauth)).with(csrf()))
+            .andExpect(redirectedUrl("/admin/users/auth0%7Cada/roles/verify"));
+        mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session)
+                .with(signedInAt("auth0|me", firstReauth)))
+            .andExpect(redirectedUrl("/oauth2/authorization/auth0?reauth"));
+        mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session)
+                .with(signedInAt("auth0|me", secondReauth)))
+            .andExpect(view().name("admin/roles-confirm"));
+        mvc.perform(post("/admin/users/{id}/roles/apply", "auth0|ada").session(session)
+                .with(signedInAt("auth0|me", secondReauth)).with(csrf()))
+            .andExpect(flash().attribute("message", containsString("Roles updated")));
+
+        verify(auth0).assignRoles("auth0|ada", List.of("rol_member"));
+        verify(auth0).assignRoles("auth0|ada", List.of("rol_admin"));
+    }
+
+    @Test
+    void applyWithoutSigningInAgainGoesBackToVerification() throws Exception {
         var session = new org.springframework.mock.web.MockHttpSession();
         session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange("auth0|ada", java.util.Set.of("rol_admin")));
 
         mvc.perform(post("/admin/users/{id}/roles/apply", "auth0|ada").session(session)
-                .with(admin("auth0|me")).with(csrf()))
+                .with(signedInAt("auth0|me", java.time.Instant.now())).with(csrf()))
             .andExpect(redirectedUrl("/admin/users/auth0%7Cada/roles/verify"));
 
         verify(auth0, never()).assignRoles(any(), any());
@@ -403,14 +486,26 @@ class UserAdminControllerTests {
     @Test
     void applyIgnoresAChangeParkedForAnotherUser() throws Exception {
         var session = new org.springframework.mock.web.MockHttpSession();
-        session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange("auth0|other", java.util.Set.of("rol_admin")));
+        session.setAttribute(PendingRoleChange.SESSION_KEY,
+            new PendingRoleChange("auth0|other", java.util.Set.of("rol_admin"), true));
 
         mvc.perform(post("/admin/users/{id}/roles/apply", "auth0|ada").session(session)
-                .with(adminWithMfa("auth0|me", java.time.Duration.ofMinutes(1))).with(csrf()))
+                .with(admin("auth0|me")).with(csrf()))
             .andExpect(redirectedUrl("/admin/users/auth0%7Cada"))
             .andExpect(flash().attribute("error", containsString("Nothing to apply")));
 
         verify(auth0, never()).assignRoles(any(), any());
+    }
+
+    @Test
+    void signInForAnotherUsersChangeDoesNotCount() throws Exception {
+        var session = new org.springframework.mock.web.MockHttpSession();
+        session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange("auth0|ada", java.util.Set.of("rol_admin")));
+        session.setAttribute(StepUpAttempt.SESSION_KEY, new StepUpAttempt("auth0|other", FIRST_LOGIN));
+
+        mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session)
+                .with(signedInAt("auth0|me", java.time.Instant.now())))
+            .andExpect(redirectedUrl("/oauth2/authorization/auth0?reauth"));
     }
 
     @Test
@@ -424,51 +519,5 @@ class UserAdminControllerTests {
 
         assertThat(session.getAttribute(PendingRoleChange.SESSION_KEY)).isNull();
         verify(auth0, never()).assignRoles(any(), any());
-    }
-
-    @Test
-    void mfaEarlierInTheSessionWithoutAStepUpChallengeDoesNotCount() throws Exception {
-        when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of());
-
-        // amr=mfa and a brand-new token, but no step-up claim: Auth0 didn't challenge this time.
-        mvc.perform(post("/admin/users/{id}/roles", "auth0|ada").param("roleIds", "rol_admin")
-                .with(oidcLogin()
-                    .idToken(t -> t.subject("auth0|me").claim("amr", List.of("mfa")).issuedAt(java.time.Instant.now()))
-                    .authorities(new SimpleGrantedAuthority("ROLE_ADMIN")))
-                .with(csrf()))
-            .andExpect(redirectedUrl("/admin/users/auth0%7Cada/roles/verify"));
-
-        verify(auth0, never()).assignRoles(any(), any());
-    }
-
-    @Test
-    void comingBackFromAuth0WithoutStepUpShowsSetupHelpInsteadOfLooping() throws Exception {
-        var session = new org.springframework.mock.web.MockHttpSession();
-        session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange("auth0|ada", java.util.Set.of("rol_admin")));
-        session.setAttribute(UserAdminController.STEP_UP_ATTEMPTED, "auth0|ada");
-
-        mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session).with(admin("auth0|me")))
-            .andExpect(status().isOk())
-            .andExpect(view().name("admin/step-up-failed"))
-            .andExpect(content().string(containsString("Require MFA for step-up")));
-
-        // Cleared, so "Try again" goes back to Auth0 rather than straight to this page.
-        assertThat(session.getAttribute(UserAdminController.STEP_UP_ATTEMPTED)).isNull();
-        verify(auth0, never()).assignRoles(any(), any());
-    }
-
-    @Test
-    void successfulStepUpClearsTheAttemptFlag() throws Exception {
-        when(auth0.getUser("auth0|ada")).thenReturn(ADA);
-        when(auth0.getUserRoles("auth0|ada")).thenReturn(List.of());
-        var session = new org.springframework.mock.web.MockHttpSession();
-        session.setAttribute(PendingRoleChange.SESSION_KEY, new PendingRoleChange("auth0|ada", java.util.Set.of("rol_admin")));
-        session.setAttribute(UserAdminController.STEP_UP_ATTEMPTED, "auth0|ada");
-
-        mvc.perform(get("/admin/users/{id}/roles/verify", "auth0|ada").session(session)
-                .with(adminWithMfa("auth0|me", java.time.Duration.ofSeconds(5))))
-            .andExpect(view().name("admin/roles-confirm"));
-
-        assertThat(session.getAttribute(UserAdminController.STEP_UP_ATTEMPTED)).isNull();
     }
 }
