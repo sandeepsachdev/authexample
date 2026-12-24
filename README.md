@@ -286,6 +286,7 @@ How it works:
 
 - The app sends Auth0 `prompt=login` (show the login page instead of reusing the session)
   and `max_age=0` (the session doesn't count as recent; Auth0 must include `auth_time`).
+  It also sends `login_hint` with the admin's email, so the login page has it filled in.
   See `StepUpAuthorizationRequestResolver`. No Auth0 Action or setting is needed.
 - Before sending the admin to Auth0, the app records the `auth_time` (when they last
   actually entered their credentials) of their current login (`StepUpAttempt`). When they
