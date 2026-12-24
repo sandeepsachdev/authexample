@@ -352,8 +352,18 @@ class UserAdminControllerTests {
         assertThat(stepUp).startsWith("https://example.auth0.com/authorize?")
             .contains("prompt=login")
             .contains("max_age=0")
-            .doesNotContain("acr_values");
+            .doesNotContain("acr_values")
+            .doesNotContain("login_hint");
         assertThat(normal).doesNotContain("prompt=").doesNotContain("max_age").doesNotContain("acr_values");
+    }
+
+    @Test
+    void stepUpLoginPrefillsTheAdminsEmail() throws Exception {
+        String url = mvc.perform(get("/oauth2/authorization/auth0").param("reauth", "")
+                .with(oidcLogin().idToken(t -> t.subject("auth0|me").claim("email", "me@example.com"))))
+            .andReturn().getResponse().getRedirectedUrl();
+
+        assertThat(url).contains("login_hint=me@example.com");
     }
 
     @Test
